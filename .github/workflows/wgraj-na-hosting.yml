@@ -19,6 +19,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Serwer FTP wysyła tylko swój certyfikat, bez certyfikatu pośredniego Let's Encrypt.
+      # Pobieramy ten pośredni (adres jest zapisany w certyfikacie serwera), żeby połączenie
+      # mogło być w pełni zweryfikowane. Plik trafia do katalogu tymczasowego, nie na hosting.
+      - name: Uzupełnij łańcuch certyfikatów serwera FTP
+        run: |
+          echo | openssl s_client -connect r1.idhosting.pl:21 -starttls ftp -servername r1.idhosting.pl 2>/dev/null \
+            | openssl x509 > "$RUNNER_TEMP/leaf.pem"
+          url=$(openssl x509 -in "$RUNNER_TEMP/leaf.pem" -noout -ext authorityInfoAccess \
+            | sed -n 's/.*CA Issuers - URI:\(.*\)/\1/p' | tr -d ' ')
+          echo "Certyfikat pośredni: $url"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/inter.crt"
+          openssl x509 -inform DER -in "$RUNNER_TEMP/inter.crt" -out "$RUNNER_TEMP/ftp-ca.pem" 2>/dev/null \
+            || openssl x509 -in "$RUNNER_TEMP/inter.crt" -out "$RUNNER_TEMP/ftp-ca.pem"
+          openssl x509 -in "$RUNNER_TEMP/ftp-ca.pem" -noout -subject -issuer
+          echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/ftp-ca.pem" >> "$GITHUB_ENV"
+
       - uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
           server: r1.idhosting.pl
