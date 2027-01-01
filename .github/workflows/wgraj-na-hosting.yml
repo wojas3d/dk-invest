@@ -1,0 +1,35 @@
+# Wgrywa stronę z gałęzi main na hosting (dkinvest.net.pl) przez szyfrowane FTPS.
+# Uruchamiane tylko ręcznie: zakładka Actions -> "Wgraj na hosting" -> Run workflow.
+# Login i hasło FTP są w Settings -> Secrets and variables -> Actions (FTP_USERNAME, FTP_PASSWORD).
+name: Wgraj na hosting
+
+on:
+  workflow_dispatch:
+    inputs:
+      proba:
+        description: "Tylko próba – pokaż, co by się zmieniło, niczego nie wgrywaj"
+        type: boolean
+        default: true
+
+concurrency: wgraj-na-hosting
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: r1.idhosting.pl
+          port: 21
+          protocol: ftps
+          security: strict
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          server-dir: /httpdocs/
+          dry-run: ${{ inputs.proba }}
+          exclude: |
+            **/.git*
+            **/.git*/**
+            .github/**
