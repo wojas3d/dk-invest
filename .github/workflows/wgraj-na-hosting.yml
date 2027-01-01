@@ -19,21 +19,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Serwer FTP wysyła tylko swój certyfikat, bez certyfikatu pośredniego Let's Encrypt.
-      # Pobieramy ten pośredni (adres jest zapisany w certyfikacie serwera), żeby połączenie
-      # mogło być w pełni zweryfikowane. Plik trafia do katalogu tymczasowego, nie na hosting.
+      # Serwer FTP wysyła tylko swój certyfikat, bez certyfikatów pośrednich Let's Encrypt,
+      # a jego łańcuch kończy się na nowym głównym certyfikacie (ISRG Root YR).
+      # Ten krok: 1) pobiera brakujące certyfikaty pośrednie (adresy są zapisane w certyfikatach),
+      # 2) aktualizuje systemową listę zaufanych certyfikatów głównych,
+      # 3) sprawdza, że cały łańcuch prowadzi do zaufanego certyfikatu głównego – jeśli nie, przerywa.
+      # Pobrane z internetu certyfikaty główne NIE są dodawane jako zaufane.
+      # Pliki trafiają do katalogu tymczasowego, nie na hosting.
       - name: Uzupełnij łańcuch certyfikatów serwera FTP
         run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP"
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq ca-certificates >/dev/null
           echo | openssl s_client -connect r1.idhosting.pl:21 -starttls ftp -servername r1.idhosting.pl 2>/dev/null \
-            | openssl x509 > "$RUNNER_TEMP/leaf.pem"
-          url=$(openssl x509 -in "$RUNNER_TEMP/leaf.pem" -noout -ext authorityInfoAccess \
-            | sed -n 's/.*CA Issuers - URI:\(.*\)/\1/p' | tr -d ' ')
-          echo "Certyfikat pośredni: $url"
-          curl -fsSL "$url" -o "$RUNNER_TEMP/inter.crt"
-          openssl x509 -inform DER -in "$RUNNER_TEMP/inter.crt" -out "$RUNNER_TEMP/ftp-ca.pem" 2>/dev/null \
-            || openssl x509 -in "$RUNNER_TEMP/inter.crt" -out "$RUNNER_TEMP/ftp-ca.pem"
-          openssl x509 -in "$RUNNER_TEMP/ftp-ca.pem" -noout -subject -issuer
-          echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/ftp-ca.pem" >> "$GITHUB_ENV"
+            | openssl x509 > "$T/cert0.pem"
+          : > "$T/ftp-ca.pem"
+          cur="$T/cert0.pem"
+          for i in 1 2 3 4 5; do
+            openssl x509 -in "$cur" -noout -subject -issuer | sed 's/^/  /'
+            [ "$(openssl x509 -in "$cur" -noout -subject | cut -d= -f2-)" = "$(openssl x509 -in "$cur" -noout -issuer | cut -d= -f2-)" ] && break
+            url=$(openssl x509 -in "$cur" -noout -ext authorityInfoAccess 2>/dev/null \
+              | sed -n 's/.*CA Issuers - URI:\(.*\)/\1/p' | tr -d ' ' || true)
+            [ -z "$url" ] && break
+            echo "Pobieram: $url"
+            curl -fsSL "$url" -o "$T/raw$i"
+            openssl x509 -inform DER -in "$T/raw$i" -out "$T/cert$i.pem" 2>/dev/null \
+              || openssl x509 -in "$T/raw$i" -out "$T/cert$i.pem"
+            if [ "$(openssl x509 -in "$T/cert$i.pem" -noout -subject | cut -d= -f2-)" != "$(openssl x509 -in "$T/cert$i.pem" -noout -issuer | cut -d= -f2-)" ]; then
+              cat "$T/cert$i.pem" >> "$T/ftp-ca.pem"
+            fi
+            cur="$T/cert$i.pem"
+          done
+          echo "Sprawdzam łańcuch względem zaufanych certyfikatów systemu:"
+          openssl verify -CApath /etc/ssl/certs -untrusted "$T/ftp-ca.pem" "$T/cert0.pem"
+          echo "NODE_EXTRA_CA_CERTS=$T/ftp-ca.pem" >> "$GITHUB_ENV"
+          echo "NODE_OPTIONS=--use-system-ca" >> "$GITHUB_ENV"
 
       - uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
